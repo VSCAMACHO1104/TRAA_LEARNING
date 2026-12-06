@@ -7,7 +7,9 @@
 // =====================================================================
 
 import { esc, badge, splitOption, ICONS } from "./ui.js";
-import { LETTERS } from "./questions.js";
+import { sfx } from "./fx.js";
+
+const LOCK = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/><path d="M8 11V8a4 4 0 0 1 8 0v3" stroke="currentColor" stroke-width="2.4" fill="none"/></svg>`;
 
 const P = (x, y, w, h) =>
   `left:${(x / 16).toFixed(3)}%;top:${(y / 9).toFixed(3)}%;width:${(w / 16).toFixed(3)}%;height:${(h / 9).toFixed(3)}%`;
@@ -39,6 +41,8 @@ function optCard(q, L, box, i, { extra = "", termHTML = null } = {}) {
 }
 
 const cards = (q, boxes, opts = {}) => LETTERS.map((L, i) => optCard(q, L, boxes[i], i, typeof opts === "function" ? opts(L, i) : opts)).join("");
+
+const LETTERS = ["A", "B", "C"]; // los escenarios del árbol usan 3 ramas
 
 // ------------------------- piezas SVG reutilizables -------------------------
 const TRUCK = `
@@ -356,7 +360,7 @@ THEMES.contencion = {
       <text class="zone-t" x="${cx}" y="${cy - r - 34}" text-anchor="middle">Molestia</text>
       <text class="zone-t" x="${cx + 175}" y="${cy + 42}" text-anchor="end">Ira</text>
       <g class="needle" style="transform-origin:${cx}px ${cy}px"><path d="M ${cx} ${cy - 10} L ${cx + 170} ${cy} L ${cx} ${cy + 10} Z"/></g>
-      <circle cx="${cx}" cy="${cy}" r="22" class="hub"/>
+      <circle cx="${cx}" cy="${cy}" r="22" class="gauge-hub"/>
       <text class="gauge-t" x="${cx}" y="${cy + 90}" text-anchor="middle">Tensión del cliente</text>
       <g transform="translate(${cx} ${cy - 76})"><g class="shield-big"><path d="M0 -50 L42 -34 V4 C42 34 20 50 0 58 C-20 50 -42 34 -42 4 V-34 Z"/></g></g>`);
     return `${svg}${rootNode(q, [40, 24, 580, 170], "root--sm")}${cards(
@@ -453,11 +457,148 @@ THEMES.kam = {
   },
 };
 
+
+// =============================================================
+//  EXÁMENES DEL MÓDULO 3 — la pregunta completa se proyecta arriba
+// =============================================================
+
+function questionBlock(q, box, kicker, total, cls = "") {
+  const pipe = total
+    ? `<div class="pipe" aria-label="Pregunta ${q.id} de ${total}">${Array.from(
+        { length: total },
+        (_, i) => `<i class="${i < q.id - 1 ? "done" : i === q.id - 1 ? "cur" : ""}"></i>`
+      ).join("")}</div>`
+    : "";
+  return `<div class="qblock ${cls}" style="${P(...box)}">
+      <div class="qb-top"><span class="root-k">${esc(kicker)}</span>${q.review ? `<span class="qb-tag">Repaso Módulos 1 y 2</span>` : ""}${pipe}</div>
+      <h2 class="qb-concept">${esc(q.concept)}</h2>
+      <p class="qb-text">${esc(q.question)}</p>
+    </div>`;
+}
+
+// 3.1) Radar de Oportunidades — cada pregunta es un lead; el radar fija el correcto.
+THEMES.radar = {
+  html(q, ctx) {
+    const cx = 330,
+      cy = 600,
+      R = 248;
+    const boxes = [
+      [650, 284, 910, 176],
+      [650, 476, 910, 176],
+      [650, 668, 910, 176],
+    ];
+    // posiciones de los blips: cambian en cada pregunta
+    const perm = [
+      [0, 1, 2],
+      [2, 0, 1],
+      [1, 2, 0],
+      [0, 2, 1],
+      [2, 1, 0],
+      [1, 0, 2],
+    ][q.id % 6];
+    const radii = [0.42, 0.66, 0.86];
+    const blips = LETTERS.map((L, i) => {
+      const a = ((-80 + i * 115 + q.id * 37) * Math.PI) / 180;
+      const r = R * radii[perm[i]];
+      return { L, x: cx + r * Math.cos(a), y: cy + r * Math.sin(a), my: boxes[i][1] + boxes[i][3] / 2 };
+    });
+    const decoys = Array.from({ length: 7 }, (_, i) => {
+      const a = ((i * 83 + q.id * 29) * Math.PI) / 180;
+      const r = R * (0.2 + ((i * 37 + q.id * 13) % 70) / 100);
+      return `<circle cx="${(cx + r * Math.cos(a)).toFixed(1)}" cy="${(cy + r * Math.sin(a)).toFixed(1)}" r="4" style="--d:${(i * 0.37) % 2}s"/>`;
+    }).join("");
+    const sweep = (deg) => [cx + R * Math.cos((deg * Math.PI) / 180), cy + R * Math.sin((deg * Math.PI) / 180)].map((v) => v.toFixed(1)).join(" ");
+    const corner = "M -30 -14 V -30 H -14 M 14 -30 H 30 V -14 M 30 14 V 30 H 14 M -14 30 H -30 V 14";
+    const svg = SVG(`
+      <defs><radialGradient id="rad-bg"><stop offset="0" stop-color="#2a1a14"/><stop offset="1" stop-color="#070000"/></radialGradient></defs>
+      <text class="rad-title" x="${cx - R}" y="${cy - R - 16}">RADAR DE OPORTUNIDADES</text>
+      <circle cx="${cx}" cy="${cy}" r="${R}" class="rad-face" fill="url(#rad-bg)"/>
+      <g class="rad-grid">
+        <circle cx="${cx}" cy="${cy}" r="${R / 3}"/><circle cx="${cx}" cy="${cy}" r="${(2 * R) / 3}"/>
+        <path d="M ${cx - R} ${cy} H ${cx + R} M ${cx} ${cy - R} V ${cy + R}"/>
+      </g>
+      <g class="rad-seg"><text x="${cx}" y="${cy - R + 30}">FLOTAS</text><text x="${cx + R - 18}" y="${cy + 6}" text-anchor="end">TALLERES</text><text x="${cx}" y="${cy + R - 16}">MAQUINARIA</text><text x="${cx - R + 18}" y="${cy + 6}" text-anchor="start">PYMES</text></g>
+      <g class="beam" style="transform-origin:${cx}px ${cy}px"><path d="M ${cx} ${cy} L ${sweep(-42)} A ${R} ${R} 0 0 1 ${sweep(0)} Z"/><path class="beam-edge" d="M ${cx} ${cy} L ${sweep(0)}"/></g>
+      <g class="decoys">${decoys}</g>
+      ${blips
+        .map(
+          (b) => `<path class="trace trace--${b.L}" pathLength="1" d="M ${b.x.toFixed(1)} ${b.y.toFixed(1)} C ${(b.x + 160).toFixed(1)} ${b.y.toFixed(1)}, 560 ${b.my}, 648 ${b.my}"/>`
+        )
+        .join("")}
+      ${blips
+        .map(
+          (b, i) => `<g transform="translate(${b.x.toFixed(1)} ${b.y.toFixed(1)})"><g class="blip blip--${b.L}" style="--i:${i}">
+            <circle class="blip-ring" r="24"/><circle class="blip-dot" r="12"/><text class="blip-l" y="-30">${b.L}</text>
+            <path class="lock" d="${corner}"/><text class="lead-ok" y="${b.y > cy + R * 0.5 ? -50 : 58}">LEAD CALIFICADO</text></g></g>`
+        )
+        .join("")}
+      <circle cx="${cx}" cy="${cy}" r="7" class="rad-hub"/>`);
+    return `${svg}${questionBlock(q, [40, 22, 1520, 236], `Lead #${q.id} · ${q.themeName}`, ctx.total)}${cards(q, boxes, (L) => ({
+      extra: `<span class="target">OBJETIVO ${L}</span>`,
+    }))}`;
+  },
+};
+
+// 3.2) Elevator Pitch — el ascensor sube un piso por pregunta; la puerta correcta se abre.
+THEMES.elevador = {
+  html(q, ctx) {
+    const total = ctx.total || 10;
+    const H = 78,
+      bottom = 864,
+      top = bottom - total * H;
+    const floors = (ctx.floors || []).length ? ctx.floors : Array.from({ length: total }, (_, i) => `Piso ${i + 1}`);
+    const floorY = (k) => bottom - k * H; // borde superior del piso k (1..total)
+    const floorsSVG = floors
+      .map((name, i) => {
+        const k = i + 1;
+        const y = floorY(k);
+        const cls = k === q.floor ? "cur" : k < q.floor ? "done" : "";
+        const lit = [0, 1, 2].map((w) => ((k * 7 + w * 3 + q.id) % 5 < 2 ? "on" : "")).map((c, w) => `<rect class="win ${c}" x="${236 + w * 44}" y="${y + 20}" width="30" height="38" rx="3"/>`).join("");
+        return `<g class="floor ${cls}"><rect class="floor-bg" x="52" y="${y}" width="318" height="${H}"/>${lit}
+          <text class="floor-n" x="66" y="${y + 34}">P${k}</text><text class="floor-t" x="66" y="${y + 60}">${esc(name)}</text>
+          <path class="floor-line" d="M 52 ${y + H} H 470"/></g>`;
+      })
+      .join("");
+    const from = q.floor > 1 ? -(q.floor - 2) * H : 40;
+    const to = -(q.floor - 1) * H;
+    const svg = SVG(`
+      <defs><clipPath id="shaft-clip"><rect x="380" y="${top}" width="90" height="${bottom - top}"/></clipPath></defs>
+      <rect class="bldg" x="40" y="${top}" width="442" height="${bottom - top}" rx="6"/>
+      <rect class="roof" x="28" y="${top - 18}" width="466" height="20" rx="4"/>
+      <g class="display"><rect x="150" y="${top - 72}" width="222" height="46" rx="8"/><text x="261" y="${top - 39}" text-anchor="middle">▲ PISO ${String(q.floor).padStart(2, "0")}</text></g>
+      ${floorsSVG}
+      <rect class="shaft" x="380" y="${top}" width="90" height="${bottom - top}"/>
+      <g clip-path="url(#shaft-clip)">
+        <g class="cabin" style="--from:${from}px;--to:${to}px">
+          <path class="cable" d="M 425 ${bottom - H + 4} V ${top - 900}"/>
+          <rect class="cab" x="386" y="${bottom - H + 6}" width="78" height="${H - 10}" rx="5"/>
+          <circle class="rider" cx="425" cy="${bottom - H + 28}" r="9"/><path class="rider" d="M 413 ${bottom - 10} q 12 -26 24 0 z"/>
+          <path class="cab-door" d="M 390 ${bottom - H + 10} h 35 v ${H - 18} h -35 z M 425 ${bottom - H + 10} h 35 v ${H - 18} h -35 z"/>
+        </g>
+      </g>
+      <rect class="ground" x="0" y="${bottom}" width="1600" height="36"/>`);
+    const doors = [
+      [540, 318, 330, 558],
+      [890, 318, 330, 558],
+      [1240, 318, 330, 558],
+    ];
+    return `${svg}${questionBlock(q, [540, 22, 1030, 272], `Piso ${q.floor} · ${q.floorName || ""}`, ctx.total, "qblock--light")}${cards(q, doors, (L) => ({
+      extra: `<span class="leaf l"></span><span class="leaf r"></span><span class="door-msg">Reunión agendada</span><span class="door-lock">${LOCK}</span>`,
+    }))}`;
+  },
+  phase(el, phase) {
+    if (phase === "intro") {
+      clearTimeout(el._ding);
+      el._ding = setTimeout(() => sfx.play("ding"), 2300);
+    }
+  },
+};
+
 // ======================== API de escenas ========================
 
-export function mountScene(container, q) {
+export function mountScene(container, q, ctx = {}) {
   const T = THEMES[q.theme];
-  container.innerHTML = `<div class="scene scene--${q.theme}" data-theme="${q.theme}">${T.html(q)}</div>`;
+  container.innerHTML = `<div class="scene scene--${q.theme}" data-theme="${q.theme}">${T.html(q, ctx)}</div>`;
   const el = container.firstElementChild;
   const sc = { el, q, T, phase: null };
   fitScene(sc);
@@ -467,6 +608,15 @@ export function mountScene(container, q) {
 
 export function fitScene(sc) {
   if (!sc?.el?.isConnected) return;
+  sc.el.querySelectorAll(".qblock").forEach((b) => {
+    b.style.removeProperty("--qfs");
+    let fs = parseFloat(getComputedStyle(b).getPropertyValue("--qfs")) || 1.9;
+    let guard = 0;
+    while (b.scrollHeight > b.clientHeight + 1 && fs > 1 && guard++ < 30) {
+      fs -= 0.05;
+      b.style.setProperty("--qfs", fs.toFixed(2));
+    }
+  });
   sc.el.querySelectorAll(".opt").forEach((o) => {
     const body = o.querySelector(".opt-body");
     o.style.fontSize = "";
@@ -497,7 +647,7 @@ export function setScenePhase(sc, phase) {
 
 export function setDistribution(sc, counts) {
   if (!sc) return;
-  const total = Math.max(1, counts.A + counts.B + counts.C);
+  const total = Math.max(1, Object.values(counts).reduce((a, b) => a + b, 0));
   sc.el.querySelectorAll(".opt").forEach((o) => {
     const n = counts[o.dataset.l] || 0;
     o.querySelector(".opt-dist i").style.width = (n / total) * 100 + "%";
@@ -517,4 +667,6 @@ export const MINI = {
   contencion: `<svg viewBox="-110 -100 220 120"><path d="${arc(0, 0, 80, 180, 240)}" stroke="#8f8681" stroke-width="22" fill="none"/><path d="${arc(0, 0, 80, 240, 300)}" stroke="#e75a24" stroke-opacity=".5" stroke-width="22" fill="none"/><path d="${arc(0, 0, 80, 300, 360)}" stroke="#e75a24" stroke-width="22" fill="none"/><g class="mini-needle"><path d="M0 -6 L72 0 L0 6Z" fill="#fff"/></g><circle r="10" fill="#fff"/></svg>`,
   sistemico: `<svg viewBox="-110 -70 220 140"><g transform="translate(-42 0)"><path class="mini-gear g1" d="${gearPath(44, 10, 14)}"/></g><g transform="translate(46 -6)"><path class="mini-gear g2" d="${gearPath(40, 9, 14)}"/></g></svg>`,
   kam: `<svg viewBox="-70 -40 140 80"><g class="mini-key"><circle cx="-34" cy="0" r="20" fill="#e75a24"/><circle cx="-34" cy="0" r="8" fill="#070000"/><rect x="-16" y="-6" width="66" height="12" rx="4" fill="#e75a24"/><rect x="32" y="4" width="8" height="14" fill="#e75a24"/><rect x="45" y="4" width="8" height="10" fill="#e75a24"/></g></svg>`,
+  radar: `<svg viewBox="-60 -60 120 120"><circle r="52" fill="#1a1010" stroke="#8f8681" stroke-width="3"/><circle r="34" fill="none" stroke="#525252" stroke-width="2"/><circle r="17" fill="none" stroke="#525252" stroke-width="2"/><g class="mini-beam"><path d="M0 0 L52 0 A52 52 0 0 0 40 -33 Z" fill="#e75a24" opacity=".45"/></g><circle cx="22" cy="-24" r="6" fill="#e75a24" class="mini-blip"/><circle cx="-26" cy="14" r="4" fill="#dcdcdc"/></svg>`,
+  elevador: `<svg viewBox="0 0 120 120"><rect x="22" y="6" width="76" height="108" rx="6" fill="#525252"/><rect x="48" y="10" width="24" height="100" fill="#070000"/><g class="mini-cabin"><rect x="50" y="78" width="20" height="26" rx="2" fill="#e75a24"/></g><g fill="#dcdcdc">${[0, 1, 2, 3].map((i) => `<rect x="28" y="${14 + i * 24}" width="14" height="14" rx="2"/><rect x="78" y="${14 + i * 24}" width="14" height="14" rx="2"/>`).join("")}</g></svg>`,
 };

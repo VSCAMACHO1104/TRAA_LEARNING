@@ -1,12 +1,15 @@
 // Consola del administrador (proyector) y pantalla de solo visualización.
+// Flujo: Centro de evaluaciones (módulos) → dinámica → sala de espera →
+//        presentación → pregunta → revelado → ranking → … → podio final.
 
 import { CONFIG } from "./config.js";
-import { QUESTIONS, LETTERS } from "./questions.js";
 import { TS } from "./store.js";
+import { MODULES, DYNAMICS, getDyn, lettersOf, gradeOf } from "./catalog.js";
 import { mountScene, setScenePhase, setDistribution, fitScene } from "./scenes.js";
 import { sfx, confetti, confettiRain, countUp } from "./fx.js";
-import { TOTAL, qKey, scoreAnswer, summarize, ranking, avatarColor, defaultGame } from "./game.js";
-import { $, $$, esc, initials, toast, modal, ICONS, badge, brandHeader, fmtMs } from "./ui.js";
+import { qKey, scoreAnswer, summarize, ranking, avatarColor, defaultGame } from "./game.js";
+import { $, $$, esc, initials, toast, modal, ICONS, KIND_ICONS, badge, brandHeader } from "./ui.js";
+import { FLOORS } from "./content/m3-2-elevador.js";
 
 export function runHost(app, store, { mode }) {
   const isAdmin = mode === "admin";
@@ -18,16 +21,14 @@ export function runHost(app, store, { mode }) {
   function adminLogin() {
     app.innerHTML = `
       <div class="login">
-        ${brandHeader({ sub: "Consola del facilitador", right: `<a class="link" href="#">Ir a concursantes</a>` })}
+        ${brandHeader({ right: `<a class="link" href="#">Ir a concursantes</a>` })}
         <main class="login-main" style="grid-template-columns:minmax(0,1fr) minmax(0,420px)">
           <section class="login-hero">
             <div class="academia-card"><img src="assets/logo-academia.png" alt="Academia de Ventas TRAA"></div>
-            <h1>Consola <span>del facilitador</span></h1>
-            <p>Controla las 10 evaluaciones, proyecta las escenas animadas y sigue el ranking en tiempo real.</p>
+            <h1>Evaluación de <span>conocimiento</span></h1>
           </section>
           <section class="login-card">
-            <h2>Administrador</h2>
-            <p class="hint">Ingresa tu contraseña para continuar.</p>
+            <p class="card-label">Acceso del administrador</p>
             <form id="admForm">
               <div class="field"><label for="pw">Contraseña</label><input id="pw" type="password" autocomplete="current-password" required></div>
               <div class="form-error" id="err" role="alert"></div>
@@ -60,8 +61,9 @@ export function runHost(app, store, { mode }) {
   async function start() {
     const S = {
       game: null,
+      dyn: null,
       players: {},
-      scores: {},
+      allScores: {},
       answers: {},
       ansKey: null,
       ansUnsub: null,
@@ -77,7 +79,7 @@ export function runHost(app, store, { mode }) {
     app.innerHTML = `
       <div class="host ${isAdmin ? "" : "screen"}" id="host">
         ${brandHeader({
-          sub: isAdmin ? "Consola del facilitador" : "Pantalla de proyección",
+          sub: "Centro de evaluaciones",
           right: `
             <span class="mode-badge ${store.mode === "firebase" ? "live" : ""}">${store.mode === "firebase" ? "En vivo" : "Demo local"}</span>
             ${isAdmin ? `<button class="chip" id="pBtn" title="Participantes (P)">${ICONS.users}<span id="pCount">0</span></button>` : ""}
@@ -106,6 +108,15 @@ export function runHost(app, store, { mode }) {
       };
     }
 
+    // ---------------- Atajos de la dinámica activa ----------------
+    const QS = () => S.dyn?.questions || [];
+    const TOT = () => QS().length;
+    const LB = () => S.dyn?.labels || {};
+    const scoresOf = (id) => S.allScores?.[id] || {};
+    const cur = () => scoresOf(S.game?.dyn);
+    const introMs = () => S.game?.introMs || CONFIG.introSeconds * 1000;
+    const sceneCtx = () => ({ total: TOT(), floors: S.dyn?.icon === "elevador" ? FLOORS : null });
+
     // ---------------- Suscripciones ----------------
     if (!isAdmin && store.mode === "firebase") {
       try {
@@ -121,7 +132,8 @@ export function runHost(app, store, { mode }) {
       }
       const prev = S.game;
       S.game = g || defaultGame();
-      if (!prev || prev.phase !== S.game.phase || prev.qIndex !== S.game.qIndex || prev.startedAt !== S.game.startedAt) {
+      S.dyn = getDyn(S.game.dyn);
+      if (!prev || prev.phase !== S.game.phase || prev.qIndex !== S.game.qIndex || prev.startedAt !== S.game.startedAt || prev.dyn !== S.game.dyn) {
         S.busy = false;
         S.revealScheduled = false;
       }
@@ -133,15 +145,18 @@ export function runHost(app, store, { mode }) {
       onPlayers();
     });
     store.on("scores", (s) => {
-      S.scores = s || {};
-      if (S.game?.phase === "lobby") renderStrip();
+      S.allScores = s || {};
+      if (["lobby", "hub"].includes(S.game?.phase) || !S.dyn) {
+        renderStrip();
+        if (S.viewKey === "hub") refreshHubCards();
+      }
       if (!isAdmin && S.game?.phase === "reveal" && S.scene) setDistribution(S.scene, counts());
       renderPanel();
       renderDockState();
     });
 
     function watchAnswers() {
-      const key = S.game?.qKey || null;
+      const key = S.dyn && S.game?.qKey ? `${S.dyn.id}/${S.game.qKey}` : null;
       if (key === S.ansKey) return;
       S.ansUnsub?.();
       S.ansKey = key;
@@ -167,20 +182,22 @@ export function runHost(app, store, { mode }) {
     }
 
     const counts = () => {
-      const c = { A: 0, B: 0, C: 0 };
+      const q = QS()[S.game?.qIndex];
+      const c = Object.fromEntries(lettersOf(q).map((L) => [L, 0]));
       if (isAdmin) Object.values(S.answers || {}).forEach((a) => a?.c in c && c[a.c]++);
-      else Object.values(S.scores || {}).forEach((s) => {
-        const e = s?.q?.[S.game?.qKey];
-        if (e?.c in c) c[e.c]++;
-      });
+      else
+        Object.values(cur()).forEach((s) => {
+          const e = s?.q?.[S.game?.qKey];
+          if (e?.c in c) c[e.c]++;
+        });
       return c;
     };
     const activeCount = () => Object.values(S.players).filter((p) => p.online !== false).length;
     const answeredCount = () =>
       isAdmin ? Object.keys(S.answers || {}).filter((pid) => S.players[pid]).length : S.game?.answered || 0;
-    const doneKeys = () => {
+    const doneKeys = (dynId = S.game?.dyn) => {
       const set = new Set();
-      Object.values(S.scores || {}).forEach((s) => Object.keys(s?.q || {}).forEach((k) => set.add(k)));
+      Object.values(scoresOf(dynId)).forEach((s) => Object.keys(s?.q || {}).forEach((k) => set.add(k)));
       return set;
     };
 
@@ -188,28 +205,35 @@ export function runHost(app, store, { mode }) {
     function render() {
       const g = S.game;
       const phase = g.phase;
-      const q = g.qIndex != null ? QUESTIONS[g.qIndex] : null;
-      const sceneKey = q ? "scene:" + g.qIndex + ":" + (g.introAt || "") : "";
+      const q = S.dyn && g.qIndex != null ? QS()[g.qIndex] : null;
       let key;
-      if (["intro", "question", "reveal"].includes(phase) && q) key = sceneKey;
-      else if (phase === "leaderboard") key = "board:" + g.qIndex;
-      else if (phase === "final") key = "final";
-      else key = "lobby";
+      if (!S.dyn) key = "hub";
+      else if (["intro", "question", "reveal"].includes(phase) && q) key = `scene:${S.dyn.id}:${g.qIndex}:${g.introAt || ""}`;
+      else if (phase === "leaderboard") key = `board:${S.dyn.id}:${g.qIndex}`;
+      else if (phase === "final") key = `final:${S.dyn.id}`;
+      else key = `lobby:${S.dyn.id}`;
+
+      const sub = document.querySelector(".brand-text span");
+      if (sub) sub.textContent = S.dyn ? `${S.dyn.module.title} · ${S.dyn.name}` : "Centro de evaluaciones";
 
       const stage = $("#stage");
       if (key !== S.viewKey) {
         S.viewKey = key;
         S.scene = null;
         S.knownChips = new Set();
-        if (key.startsWith("scene:")) {
-          S.scene = mountScene(stage, q);
-        } else if (key === "lobby") {
+        if (key === "hub") {
+          stage.innerHTML = hubHTML();
+          drawQR();
+          onPlayers();
+        } else if (key.startsWith("scene:")) {
+          S.scene = mountScene(stage, q, sceneCtx());
+        } else if (key.startsWith("lobby:")) {
           stage.innerHTML = lobbyHTML();
           drawQR();
           onPlayers();
         } else if (key.startsWith("board:")) {
           renderBoard(stage);
-        } else if (key === "final") {
+        } else if (key.startsWith("final:")) {
           renderFinal(stage);
         }
       }
@@ -233,17 +257,80 @@ export function runHost(app, store, { mode }) {
       renderPanel();
     }
 
-    // ---------------- Lobby ----------------
+    // ---------------- Centro de evaluaciones ----------------
     function joinURL() {
       return location.href.split("#")[0];
     }
+
+    function dynCard(d, i) {
+      const n = d.questions.length;
+      const played = d.ready ? doneKeys(d.id).size : 0;
+      return `<article class="dyn-card ${d.ready ? "" : "soon"}" data-d="${d.id}" style="--i:${i}">
+          <div class="dyn-ico">${KIND_ICONS[d.icon] || KIND_ICONS.arbol}</div>
+          <div class="dyn-body">
+            <span class="dyn-kind">${esc(d.labels.kindName)} · ${esc(d.experience)}</span>
+            <h3>${esc(d.name)}</h3>
+            <p>${esc(d.tagline)}</p>
+            <div class="dyn-meta">
+              ${d.ready ? `<span class="chip">${n} ${esc(d.labels.items)}</span><span class="chip dyn-played ${played ? "chip-orange" : ""}">${played ? `${played}/${n} jugadas` : "Sin jugar"}</span>` : `<span class="chip">En preparación</span>`}
+            </div>
+          </div>
+          ${
+            isAdmin && d.ready
+              ? `<div class="dyn-actions"><button class="btn btn-primary" data-a="open" data-d="${d.id}">${ICONS.play} Abrir</button><button class="btn btn-ghost" data-a="csv" data-d="${d.id}" title="Exportar resultados de ${esc(d.name)}">${ICONS.download}</button></div>`
+              : ""
+          }
+        </article>`;
+    }
+
+    function hubHTML() {
+      let k = 0;
+      return `
+        <div class="hub">
+          <div class="hub-main">
+            <div class="hub-title"><span class="hub-kicker">TRAA Learning</span><h2>Centro de <span>evaluaciones</span></h2></div>
+            <div class="hub-modules">
+              ${MODULES.map(
+                (m) => `<section class="hub-mod">
+                  <header><span class="mod-num">${m.num}</span><div><b>${esc(m.title)}</b><small>${esc(m.subtitle)}</small></div></header>
+                  <div class="hub-cards">${m.dynamics.map((d) => dynCard(d, k++)).join("")}</div>
+                </section>`
+              ).join("")}
+            </div>
+          </div>
+          <aside class="hub-side">
+            <img class="acad" src="assets/logo-academia.png" alt="Academia de Ventas TRAA">
+            <div class="qr" id="qr" aria-label="Código QR para unirse"></div>
+            <p class="hub-join">Escanea o abre<br><span class="url">${esc(joinURL())}</span></p>
+            <div class="hub-count"><b id="lobbyN">0</b><span>conectados</span></div>
+          </aside>
+        </div>`;
+    }
+
+    function refreshHubCards() {
+      $$(".dyn-card").forEach((c) => {
+        const d = DYNAMICS[c.dataset.d];
+        if (!d?.ready) return;
+        const n = d.questions.length;
+        const played = doneKeys(d.id).size;
+        const chip = c.querySelector(".dyn-played");
+        if (chip) {
+          chip.textContent = played ? `${played}/${n} jugadas` : "Sin jugar";
+          chip.classList.toggle("chip-orange", played > 0);
+        }
+      });
+    }
+
+    // ---------------- Sala de espera de la dinámica ----------------
     function lobbyHTML() {
+      const d = S.dyn;
       const done = doneKeys().size;
       return `
         <div class="lobby">
           <section class="lobby-left">
             <img class="acad" src="assets/logo-academia.png" alt="Academia de Ventas TRAA">
-            <h2>Árbol de decisión <span>· Módulo 2</span></h2>
+            <span class="lobby-mod">${esc(d.module.title)} · ${esc(d.labels.kindName)}</span>
+            <h2>${esc(d.name)} <span>· ${esc(d.experience)}</span></h2>
             <div class="join-row">
               <div class="qr" id="qr" aria-label="Código QR para unirse"></div>
               <div class="join-steps">
@@ -256,12 +343,13 @@ export function runHost(app, store, { mode }) {
             </div>
           </section>
           <section class="lobby-right">
-            <div class="lobby-count"><b id="lobbyN">0</b><span>concursantes<br>conectados<small>${done ? `${done} de ${TOTAL} evaluaciones jugadas` : "Esperando para comenzar"}</small></span></div>
+            <div class="lobby-count"><b id="lobbyN">0</b><span>concursantes<br>conectados<small>${done ? `${done} de ${TOT()} ${esc(LB().items)} jugadas` : "Esperando para comenzar"}</small></span></div>
             <div class="pchips" id="pchips"></div>
             <div class="lobby-rules">
               <span class="chip">Correcta <b>${CONFIG.basePoints} pts</b></span>
               <span class="chip">Velocidad <b>hasta +${CONFIG.maxSpeedBonus}</b></span>
               <span class="chip">Incorrecta <b>0 pts</b></span>
+              ${d.grade ? `<span class="chip">Nota <b>sobre 100</b></span>` : ""}
             </div>
           </section>
         </div>`;
@@ -283,9 +371,10 @@ export function runHost(app, store, { mode }) {
       if (isAdmin) $("#pCount").textContent = activeCount();
       renderPanel();
       updateAnswered();
+      const n = $("#lobbyN");
+      if (n) n.textContent = activeCount();
       const chips = $("#pchips");
-      if (S.viewKey === "lobby" && chips) {
-        $("#lobbyN").textContent = activeCount();
+      if (S.viewKey.startsWith("lobby:") && chips) {
         const list = Object.entries(S.players).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
         const ids = new Set(list.map(([pid]) => pid));
         $$(".pchip", chips).forEach((c) => {
@@ -319,40 +408,48 @@ export function runHost(app, store, { mode }) {
     // ---------------- Franja inferior ----------------
     function renderStrip() {
       const g = S.game;
-      const q = g.qIndex != null ? QUESTIONS[g.qIndex] : null;
       const strip = $("#strip");
+      if (!g || !strip) return;
+      const d = S.dyn;
+      const lb = LB();
+      const q = d && g.qIndex != null ? QS()[g.qIndex] : null;
       let html = "";
-      switch (g.phase) {
-        case "intro":
-          html = `<div><div class="strip-label">Evaluación ${q.id} de ${TOTAL}</div><div class="strip-big">${esc(q.themeName)}</div></div>
+      if (!d) {
+        const nDyn = MODULES.reduce((a, m) => a + m.dynamics.filter((x) => x.ready).length, 0);
+        html = `<div><div class="strip-label">TRAA Learning</div><div class="strip-big">Centro de evaluaciones</div></div><div style="flex:1"></div>
+          <div class="strip-module">${MODULES.length} módulos · ${nDyn} dinámicas disponibles · ${isAdmin ? "elige una dinámica para comenzar" : "esperando que el facilitador elija una dinámica"}</div>`;
+      } else
+        switch (g.phase) {
+          case "intro":
+            html = `<div><div class="strip-label">${esc(lb.item)} ${q.id} de ${TOT()}</div><div class="strip-big">${esc(q.themeName)}</div></div>
             <div class="strip-module">${esc(q.module)}</div><div style="flex:1"></div>
-            <div class="answered"><span class="strip-label">Las ramas aparecen en</span><b id="introSecs">${CONFIG.introSeconds}</b></div>`;
-          break;
-        case "question":
-          html = `<div><div class="strip-label">Evaluación ${q.id} de ${TOTAL}</div><div class="strip-module">${esc(q.module)}</div></div>
+            <div class="answered"><span class="strip-label">Las ${esc(lb.options)} aparecen en</span><b id="introSecs">${Math.round(introMs() / 1000)}</b></div>`;
+            break;
+          case "question":
+            html = `<div><div class="strip-label">${esc(lb.item)} ${q.id} de ${TOT()}</div><div class="strip-module">${esc(q.module)}</div></div>
             <div class="timer" id="timer"><span class="secs" id="tSecs">${Math.round(g.durationMs / 1000)}</span><div class="timer-bar"><i id="tBar"></i></div></div>
             <div class="answered"><b id="ansN">0</b><span>/ <span id="ansT">0</span> respondieron</span></div>`;
-          break;
-        case "reveal": {
-          const c = counts();
-          const tot = c.A + c.B + c.C;
-          html = `<div class="explain-strip">${badge(q.correct)}<div><b>Decisión correcta (Rama ${q.correct}) · ${esc(q.fullTitle)}:</b> ${esc(q.explanation)}</div></div>
-            <div class="answered"><b>${c[q.correct]}</b><span>/ ${Math.max(tot, activeCount())} acertaron</span></div>`;
-          break;
+            break;
+          case "reveal": {
+            const c = counts();
+            const tot = Object.values(c).reduce((a, b) => a + b, 0);
+            html = `<div class="explain-strip">${badge(q.correct)}<div><b>${esc(lb.reveal)} (${esc(lb.option)} ${q.correct}) · ${esc(q.fullTitle)}:</b> ${esc(q.explanation)}</div></div>
+            <div class="answered"><b>${c[q.correct] || 0}</b><span>/ ${Math.max(tot, activeCount())} acertaron</span></div>`;
+            break;
+          }
+          case "leaderboard":
+            html = `<div><div class="strip-label">Ranking parcial · ${esc(d.name)}</div><div class="strip-big">Después de la ${esc(lb.item.toLowerCase())} ${q ? q.id : ""} de ${TOT()}</div></div><div style="flex:1"></div>
+            ${g.qIndex < TOT() - 1 ? `<div><div class="strip-label">Siguiente</div><div class="strip-big">${esc(QS()[g.qIndex + 1].concept)}</div></div>` : `<div class="strip-big">¡Última ${esc(lb.item.toLowerCase())} completada!</div>`}`;
+            break;
+          case "final":
+            html = `<div><div class="strip-label">Resultados finales</div><div class="strip-big">${esc(d.module.title)} · ${esc(d.name)} — ${esc(d.experience)}</div></div><div style="flex:1"></div><div class="strip-big">¡Gracias por participar!</div>`;
+            break;
+          default: {
+            const done = doneKeys().size;
+            html = `<div><div class="strip-label">Sala de espera · ${esc(d.module.title)}</div><div class="strip-big">${done ? `${done} de ${TOT()} ${esc(lb.items)} jugadas` : `${esc(d.name)} está por comenzar`}</div></div><div style="flex:1"></div>
+            <div class="strip-module">Cada ${esc(lb.item.toLowerCase())}: ${esc(lb.rule)} · ${g.time || d.defaultTime} s para responder</div>`;
+          }
         }
-        case "leaderboard":
-          html = `<div><div class="strip-label">Ranking parcial</div><div class="strip-big">Después de la evaluación ${q ? q.id : ""} de ${TOTAL}</div></div><div style="flex:1"></div>
-            ${g.qIndex < TOTAL - 1 ? `<div><div class="strip-label">Siguiente</div><div class="strip-big">${esc(QUESTIONS[g.qIndex + 1].concept)}</div></div>` : `<div class="strip-big">¡Última evaluación completada!</div>`}`;
-          break;
-        case "final":
-          html = `<div><div class="strip-label">Resultados finales</div><div class="strip-big">Academia de Ventas TRAA · Árbol de decisión — Módulo 2</div></div><div style="flex:1"></div><div class="strip-big">¡Gracias por participar!</div>`;
-          break;
-        default: {
-          const done = doneKeys().size;
-          html = `<div><div class="strip-label">Sala de espera</div><div class="strip-big">${done ? `${done} de ${TOTAL} evaluaciones jugadas` : "La dinámica está por comenzar"}</div></div><div style="flex:1"></div>
-            <div class="strip-module">Cada evaluación: 1 concepto · 3 ramas · solo 1 es correcta · ${g.time || CONFIG.defaultQuestionTime} s para responder</div>`;
-        }
-      }
       strip.innerHTML = html;
       S.lastSec = null;
       updateAnswered();
@@ -370,12 +467,12 @@ export function runHost(app, store, { mode }) {
     // ---------------- Ranking ----------------
     function renderBoard(stage) {
       const g = S.game;
-      const list = ranking(S.players, S.scores, g.qKey);
+      const list = ranking(S.players, cur(), g.qKey);
       const max = Math.max(1, ...list.map((r) => r.total));
       const top = list.slice(0, 10);
       stage.innerHTML = `
         <div class="board">
-          <div class="board-head"><h2>Ranking <span>· ${g.qIndex + 1} de ${TOTAL}</span></h2><span class="chip chip-orange">${ICONS.users} ${list.length} concursantes</span></div>
+          <div class="board-head"><h2>Ranking <span>· ${g.qIndex + 1} de ${TOT()}</span></h2><span class="chip chip-orange">${ICONS.users} ${list.length} concursantes</span></div>
           <div class="board-rows" id="rows">
             ${top
               .map((r) => {
@@ -409,7 +506,8 @@ export function runHost(app, store, { mode }) {
 
     // ---------------- Final ----------------
     function renderFinal(stage) {
-      const list = ranking(S.players, S.scores);
+      const d = S.dyn;
+      const list = ranking(S.players, cur());
       const [p1, p2, p3] = list;
       const pod = (r, cls, n) =>
         r
@@ -418,7 +516,7 @@ export function runHost(app, store, { mode }) {
       stage.innerHTML = `
         <div class="final">
           <div class="final-left">
-            <div class="final-title"><div class="acad-badge"><img src="assets/logo-academia.png" alt="Academia de Ventas"></div><h2>¡Felicitaciones! <span>Podio final</span></h2></div>
+            <div class="final-title"><div class="acad-badge"><img src="assets/logo-academia.png" alt="Academia de Ventas"></div><h2>¡Felicitaciones! <span>Podio final</span><small>${esc(d.module.title)} · ${esc(d.name)}</small></h2></div>
             <div class="podium">${pod(p2, "p2", 2)}${pod(p1, "p1", 1)}${pod(p3, "p3", 3)}</div>
           </div>
           <div class="final-right">
@@ -427,7 +525,7 @@ export function runHost(app, store, { mode }) {
               .slice(0, 12)
               .map(
                 (r, i) =>
-                  `<div class="frow" style="--i:${i}"><span class="pos">${r.rank + 1}</span><span class="nm">${esc(r.display)}</span><span>${r.correct}/${TOTAL}</span><b>${r.total.toLocaleString("es")}</b></div>`
+                  `<div class="frow" style="--i:${i}"><span class="pos">${r.rank + 1}</span><span class="nm">${esc(r.display)}</span><span>${d.grade ? `Nota ${gradeOf(r.correct, d)}` : `${r.correct}/${TOT()}`}</span><b>${r.total.toLocaleString("es")}</b></div>`
               )
               .join("")}
             ${list.length > 12 ? `<div class="frow" style="--i:12"><span class="nm">… y ${list.length - 12} más</span></div>` : ""}
@@ -446,42 +544,52 @@ export function runHost(app, store, { mode }) {
       if (!isAdmin) return;
       const g = S.game;
       const dock = $("#dock");
-      const last = g.qIndex === TOTAL - 1;
+      const d = S.dyn;
+      const hubBtn = `<button class="btn btn-ghost" data-a="hub" title="Volver al centro de evaluaciones">${ICONS.home} Centro</button>`;
+      const tail = `
+        <button class="btn btn-ghost" data-a="reset" title="Reiniciar">${ICONS.reset}</button>
+        <a class="btn btn-ghost" href="#pantalla" target="_blank" rel="noopener" title="Abrir pantalla de proyección en otra ventana">${ICONS.monitor}</a>
+        <span class="kbd">Espacio: avanzar · H: ocultar · F: pantalla completa</span>`;
+      if (!d) {
+        dock.innerHTML = `<span class="dock-hint">Elige un módulo y una dinámica para comenzar.</span><span class="spacer"></span>${tail}`;
+        return;
+      }
+      const lb = LB();
+      const last = g.qIndex === TOT() - 1;
       const nextIdx = nextUnplayed();
       let main = "";
       switch (g.phase) {
         case "intro":
-          main = `<button class="btn btn-primary" data-a="skip">${ICONS.play} Mostrar ramas ya</button><button class="btn btn-ghost" data-a="lobby">${ICONS.home} Cancelar</button>`;
+          main = `<button class="btn btn-primary" data-a="skip">${ICONS.play} Mostrar ${esc(lb.options)} ya</button><button class="btn btn-ghost" data-a="lobby">Cancelar</button>`;
           break;
         case "question":
           main = `<button class="btn btn-primary" data-a="reveal">${ICONS.eye} Revelar respuesta</button><button class="btn btn-ghost" data-a="plus">+10 s</button>`;
           break;
         case "reveal":
           main = `<button class="btn btn-primary" data-a="board">${ICONS.podium} Ver ranking</button>
-            <button class="btn btn-dark" data-a="${last ? "final" : "next"}">${last ? ICONS.trophy + " Resultados finales" : ICONS.next + " Siguiente evaluación"}</button>`;
+            <button class="btn btn-dark" data-a="${last ? "final" : "next"}">${last ? ICONS.trophy + " Resultados finales" : ICONS.next + " Siguiente " + esc(lb.item.toLowerCase())}</button>`;
           break;
         case "leaderboard":
           main = last
             ? `<button class="btn btn-primary" data-a="final">${ICONS.trophy} Resultados finales</button>`
-            : `<button class="btn btn-primary" data-a="next">${ICONS.next} Evaluación ${g.qIndex + 2}: ${esc(QUESTIONS[g.qIndex + 1].concept)}</button>`;
-          main += `<button class="btn btn-ghost" data-a="lobby">${ICONS.home} Sala de espera</button>`;
+            : `<button class="btn btn-primary" data-a="next">${ICONS.next} ${esc(lb.item)} ${g.qIndex + 2}: ${esc(QS()[g.qIndex + 1].concept)}</button>`;
+          main += `<button class="btn btn-ghost" data-a="lobby">Sala de espera</button>`;
           break;
         case "final":
-          main = `<button class="btn btn-primary" data-a="csv">${ICONS.download} Exportar resultados</button><button class="btn btn-ghost" data-a="lobby">${ICONS.home} Sala de espera</button>`;
+          main = `<button class="btn btn-primary" data-a="csv">${ICONS.download} Exportar resultados</button>`;
           break;
         default:
-          main = `<button class="btn btn-primary" data-a="launch" data-i="${nextIdx}">${ICONS.play} ${nextIdx === 0 && !doneKeys().size ? "Comenzar" : "Lanzar"} evaluación ${nextIdx + 1}</button>
-            <label>Tiempo <select id="timeSel">${[15, 20, 30, 45, 60, 90].map((s) => `<option value="${s}" ${s === (g.time || CONFIG.defaultQuestionTime) ? "selected" : ""}>${s} s</option>`).join("")}</select></label>
-            ${doneKeys().size >= TOTAL ? `<button class="btn btn-dark" data-a="final">${ICONS.trophy} Resultados finales</button>` : ""}`;
+          main = `<button class="btn btn-primary" data-a="launch" data-i="${nextIdx}">${ICONS.play} ${nextIdx === 0 && !doneKeys().size ? "Comenzar" : "Lanzar"} ${esc(lb.item.toLowerCase())} ${nextIdx + 1}</button>
+            <label>Tiempo <select id="timeSel">${[15, 20, 30, 45, 60, 90].map((s) => `<option value="${s}" ${s === (g.time || d.defaultTime) ? "selected" : ""}>${s} s</option>`).join("")}</select></label>
+            ${doneKeys().size >= TOT() ? `<button class="btn btn-dark" data-a="final">${ICONS.trophy} Resultados finales</button>` : ""}`;
       }
       dock.innerHTML = `
         ${main}
         <span class="spacer"></span>
-        <div class="qchips" id="qchips" aria-label="Ir a evaluación">${QUESTIONS.map((q, i) => `<button class="qchip" data-a="launch" data-i="${i}" title="Evaluación ${i + 1}: ${esc(q.concept)}">${i + 1}</button>`).join("")}</div>
+        <div class="qchips" id="qchips" aria-label="Ir a ${esc(lb.item.toLowerCase())}">${QS().map((q, i) => `<button class="qchip" data-a="launch" data-i="${i}" title="${esc(lb.item)} ${i + 1}: ${esc(q.concept)}">${i + 1}</button>`).join("")}</div>
         <button class="btn btn-ghost" data-a="csv" title="Exportar CSV">${ICONS.download}</button>
-        <button class="btn btn-ghost" data-a="reset" title="Reiniciar">${ICONS.reset}</button>
-        <a class="btn btn-ghost" href="#pantalla" target="_blank" rel="noopener" title="Abrir pantalla de proyección en otra ventana">${ICONS.monitor}</a>
-        <span class="kbd">Espacio: avanzar · H: ocultar · F: pantalla completa</span>`;
+        ${hubBtn}
+        ${tail}`;
       $("#timeSel")?.addEventListener("change", (e) => store.update("game", { time: +e.target.value }));
       renderDockState();
     }
@@ -498,49 +606,53 @@ export function runHost(app, store, { mode }) {
 
     function nextUnplayed() {
       const done = doneKeys();
-      for (let i = 0; i < TOTAL; i++) if (!done.has(qKey(i))) return i;
+      for (let i = 0; i < TOT(); i++) if (!done.has(qKey(i))) return i;
       return 0;
     }
 
+    const confirm = (title, body, label) =>
+      modal({
+        title,
+        body,
+        actions: [
+          { label: "Cancelar", value: false },
+          { label, value: true, primary: true },
+        ],
+      });
+
     if (isAdmin) {
+      $("#stage").addEventListener("click", async (e) => {
+        const b = e.target.closest("[data-a]");
+        if (!b || S.dyn) return;
+        if (b.dataset.a === "open") openDyn(b.dataset.d);
+        else if (b.dataset.a === "csv") exportCSV(b.dataset.d);
+      });
+
       $("#dock").addEventListener("click", async (e) => {
         const b = e.target.closest("[data-a]");
         if (!b) return;
         const a = b.dataset.a;
+        const g = S.game;
         if (a === "launch") {
           const i = +b.dataset.i;
-          const g = S.game;
-          if (["intro", "question"].includes(g.phase)) {
-            const ok = await modal({
-              title: "¿Cambiar de evaluación?",
-              body: "La evaluación en curso se cancelará.",
-              actions: [
-                { label: "Cancelar", value: false },
-                { label: "Cambiar", value: true, primary: true },
-              ],
-            });
-            if (!ok) return;
-          }
-          if (doneKeys().has(qKey(i))) {
-            const ok = await modal({
-              title: `Repetir evaluación ${i + 1}`,
-              body: "Esta evaluación ya se jugó. Si la repites, se reemplazarán los puntos obtenidos en ella.",
-              actions: [
-                { label: "Cancelar", value: false },
-                { label: "Repetir", value: true, primary: true },
-              ],
-            });
-            if (!ok) return;
-          }
+          if (["intro", "question"].includes(g.phase) && !(await confirm(`¿Cambiar de ${LB().item.toLowerCase()}?`, "La que está en curso se cancelará.", "Cambiar"))) return;
+          if (
+            doneKeys().has(qKey(i)) &&
+            !(await confirm(`Repetir ${LB().item.toLowerCase()} ${i + 1}`, "Ya se jugó. Si la repites, se reemplazarán los puntos obtenidos en ella.", "Repetir"))
+          )
+            return;
           launch(i);
         } else if (a === "skip") startQuestion();
         else if (a === "reveal") doReveal();
-        else if (a === "plus") store.update("game", { durationMs: S.game.durationMs + 10000 });
+        else if (a === "plus") store.update("game", { durationMs: g.durationMs + 10000 });
         else if (a === "board") store.update("game", { phase: "leaderboard" });
-        else if (a === "next") launch(S.game.qIndex + 1);
+        else if (a === "next") launch(g.qIndex + 1);
         else if (a === "final") store.update("game", { phase: "final" });
         else if (a === "lobby") store.update("game", { phase: "lobby" });
-        else if (a === "csv") exportCSV();
+        else if (a === "hub") {
+          if (["intro", "question"].includes(g.phase) && !(await confirm("¿Volver al centro de evaluaciones?", "La pregunta en curso se cancelará. Los puntos ya obtenidos se conservan.", "Volver"))) return;
+          toHub();
+        } else if (a === "csv") exportCSV(S.dyn?.id);
         else if (a === "reset") resetDialog();
       });
 
@@ -552,39 +664,58 @@ export function runHost(app, store, { mode }) {
         else if (k === "p") togglePanel();
         else if (k === " " || k === "enter" || k === "arrowright") {
           e.preventDefault();
-          const btn = $("#dock .btn-primary");
-          btn?.click();
+          $("#dock .btn-primary")?.click();
         }
       });
     }
 
-    // ---------------- Acciones del juego ----------------
+    // ---------------- Acciones ----------------
+    const GAME_RESET = { "game/qIndex": null, "game/qKey": null, "game/introAt": null, "game/startedAt": null, "game/revealAt": null, "game/answered": 0 };
+
+    async function openDyn(id) {
+      const d = getDyn(id);
+      if (!d) return;
+      await save({ ...GAME_RESET, "game/dyn": d.id, "game/phase": "lobby", "game/time": d.defaultTime });
+    }
+
+    async function toHub() {
+      await save({ ...GAME_RESET, "game/dyn": null, "game/phase": "hub" });
+    }
+
+    async function save(updates) {
+      try {
+        await store.update("", updates);
+        return true;
+      } catch (e) {
+        permissionError(e);
+        return false;
+      }
+    }
+
     async function launch(i) {
-      if (i < 0 || i >= TOTAL) return;
+      const d = S.dyn;
+      if (!d || i < 0 || i >= TOT()) return;
       const key = qKey(i);
       const updates = {
-        [`answers/${key}`]: null,
+        [`answers/${d.id}/${key}`]: null,
         "game/phase": "intro",
         "game/qIndex": i,
         "game/qKey": key,
         "game/introAt": TS,
+        "game/introMs": (d.introSeconds || CONFIG.introSeconds) * 1000,
         "game/startedAt": null,
         "game/revealAt": null,
-        "game/durationMs": (S.game?.time || CONFIG.defaultQuestionTime) * 1000,
+        "game/durationMs": (S.game?.time || d.defaultTime) * 1000,
         "game/answered": 0,
       };
-      for (const [pid, s] of Object.entries(S.scores || {})) {
+      for (const [pid, s] of Object.entries(cur())) {
         if (s?.q?.[key]) {
           const qmap = { ...s.q };
           delete qmap[key];
-          updates[`scores/${pid}`] = { q: qmap, ...summarize(qmap) };
+          updates[`scores/${d.id}/${pid}`] = { q: qmap, ...summarize(qmap) };
         }
       }
-      try {
-        await store.update("", updates);
-      } catch (e) {
-        permissionError(e);
-      }
+      await save(updates);
     }
 
     async function startQuestion() {
@@ -600,70 +731,57 @@ export function runHost(app, store, { mode }) {
 
     async function doReveal() {
       const g = S.game;
-      if (S.busy || g.phase !== "question") return;
+      const d = S.dyn;
+      if (S.busy || g.phase !== "question" || !d) return;
       S.busy = true;
-      const q = QUESTIONS[g.qIndex];
+      const q = QS()[g.qIndex];
       const key = g.qKey;
       // lectura fresca de respuestas para no perder las de último segundo
       let answers = S.answers;
       try {
-        answers = (await store.get(`answers/${key}`)) || S.answers || {};
+        answers = (await store.get(`answers/${d.id}/${key}`)) || S.answers || {};
       } catch {}
       const updates = {};
       for (const pid of Object.keys(S.players)) {
         const entry = scoreAnswer(answers[pid], q, g);
-        const qmap = { ...(S.scores?.[pid]?.q || {}), [key]: entry };
-        updates[`scores/${pid}`] = { q: qmap, ...summarize(qmap, g.qIndex) };
+        const qmap = { ...(cur()?.[pid]?.q || {}), [key]: entry };
+        updates[`scores/${d.id}/${pid}`] = { q: qmap, ...summarize(qmap, g.qIndex) };
       }
       updates["game/phase"] = "reveal";
       updates["game/revealAt"] = TS;
-      try {
-        await store.update("", updates);
-      } catch (e) {
-        S.busy = false;
-        permissionError(e);
-      }
+      if (!(await save(updates))) S.busy = false;
     }
 
     async function resetDialog() {
+      const d = S.dyn;
+      const actions = [{ label: "Cancelar", value: null }, { label: "Borrar todo", value: "all", danger: true }];
+      if (d) actions.push({ label: `Reiniciar ${d.name}`, value: "dyn", primary: true });
+      else actions.push({ label: "Borrar solo resultados", value: "results", primary: true });
       const v = await modal({
-        title: "Reiniciar la dinámica",
-        body: "<b>Reiniciar puntajes:</b> borra respuestas y puntos, conserva a los concursantes conectados.<br><br><b>Borrar todo:</b> también elimina a los concursantes (deberán ingresar de nuevo).",
-        actions: [
-          { label: "Cancelar", value: null },
-          { label: "Borrar todo", value: "all", danger: true },
-          { label: "Reiniciar puntajes", value: "scores", primary: true },
-        ],
+        title: "Reiniciar",
+        body: `${d ? `<b>Reiniciar ${esc(d.name)}:</b> borra las respuestas y los puntos de esta dinámica; las demás no se tocan.<br><br>` : `<b>Borrar solo resultados:</b> borra respuestas y puntos de todas las dinámicas, conserva a los concursantes.<br><br>`}<b>Borrar todo:</b> borra los resultados de todas las dinámicas y a los concursantes (deberán ingresar de nuevo).`,
+        actions,
       });
       if (!v) return;
-      const updates = { answers: null, scores: null, "game/phase": "lobby", "game/qIndex": null, "game/qKey": null, "game/startedAt": null, "game/introAt": null };
-      if (v === "all") updates.players = null;
-      try {
-        await store.update("", updates);
-        toast(v === "all" ? "Se borró toda la información." : "Puntajes reiniciados.");
-      } catch (e) {
-        permissionError(e);
+      let updates;
+      if (v === "dyn") updates = { ...GAME_RESET, [`answers/${d.id}`]: null, [`scores/${d.id}`]: null, "game/phase": "lobby" };
+      else {
+        updates = { ...GAME_RESET, answers: null, scores: null, "game/dyn": null, "game/phase": "hub" };
+        if (v === "all") updates.players = null;
       }
+      if (await save(updates)) toast(v === "all" ? "Se borró toda la información." : v === "dyn" ? `${d.name} reiniciada.` : "Resultados borrados.");
     }
 
     async function removePlayer(pid) {
       const p = S.players[pid];
-      const ok = await modal({
-        title: "Retirar concursante",
-        body: `¿Retirar a <b>${esc(p?.name)} ${esc(p?.last)}</b>? Se borrarán sus respuestas y puntos.`,
-        actions: [
-          { label: "Cancelar", value: false },
-          { label: "Retirar", value: true, primary: true },
-        ],
-      });
+      const ok = await confirm("Retirar concursante", `¿Retirar a <b>${esc(p?.name)} ${esc(p?.last)}</b>? Se borrarán sus respuestas y puntos en todas las dinámicas.`, "Retirar");
       if (!ok) return;
-      const updates = { [`players/${pid}`]: null, [`scores/${pid}`]: null };
-      for (let i = 0; i < TOTAL; i++) updates[`answers/${qKey(i)}/${pid}`] = null;
-      try {
-        await store.update("", updates);
-      } catch (e) {
-        permissionError(e);
+      const updates = { [`players/${pid}`]: null };
+      for (const d of Object.values(DYNAMICS)) {
+        updates[`scores/${d.id}/${pid}`] = null;
+        for (let i = 0; i < d.questions.length; i++) updates[`answers/${d.id}/${qKey(i)}/${pid}`] = null;
       }
+      await save(updates);
     }
 
     function permissionError(e) {
@@ -671,17 +789,29 @@ export function runHost(app, store, { mode }) {
       toast("No se pudo guardar. Revisa la conexión o los permisos de administrador.");
     }
 
-    function exportCSV() {
-      const list = ranking(S.players, S.scores);
-      const head = ["Posición", "Nombre", "Apellido", "Puntaje total", "Correctas", "Tiempo promedio de acierto (s)", ...QUESTIONS.map((q) => `E${q.id} ${q.concept}`)];
+    function exportCSV(dynId) {
+      const d = getDyn(dynId);
+      if (!d) return;
+      const list = ranking(S.players, scoresOf(d.id));
+      const head = [
+        "Posición",
+        "Nombre",
+        "Apellido",
+        "Puntaje total",
+        "Correctas",
+        ...(d.grade ? ["Nota (/100)"] : []),
+        "Tiempo promedio de acierto (s)",
+        ...d.questions.map((q) => `${d.labels.item.charAt(0)}${q.id} ${q.concept}`),
+      ];
       const rows = list.map((r) => [
         r.rank + 1,
         r.name,
         r.last,
         r.total,
         r.correct,
+        ...(d.grade ? [gradeOf(r.correct, d)] : []),
         r.correct ? (r.msSum / r.correct / 1000).toFixed(2).replace(".", ",") : "",
-        ...QUESTIONS.map((q, i) => {
+        ...d.questions.map((q, i) => {
           const e = r.qmap[qKey(i)];
           return e ? `${e.p}${e.c ? ` (${e.c})` : " (sin resp.)"}` : "";
         }),
@@ -689,7 +819,7 @@ export function runHost(app, store, { mode }) {
       const csv = "﻿" + [head, ...rows].map((row) => row.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(";")).join("\r\n");
       const a = document.createElement("a");
       a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-      a.download = `TRAA_ArbolDecision_Resultados_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `TRAA_Learning_${d.id}_${new Date().toISOString().slice(0, 10)}.csv`;
       document.body.appendChild(a);
       a.click();
       setTimeout(() => {
@@ -703,15 +833,15 @@ export function runHost(app, store, { mode }) {
       if (!isAdmin) return;
       const ul = $("#plist");
       if (!ul) return;
-      const list = ranking(S.players, S.scores);
-      const inQ = ["question", "reveal"].includes(S.game?.phase);
+      const list = ranking(S.players, cur());
+      const inQ = S.dyn && ["question", "reveal"].includes(S.game?.phase);
       ul.innerHTML = list.length
         ? list
             .map(
               (r) => `<li>
             <span class="st ${r.online ? "on" : ""}" title="${r.online ? "Conectado" : "Desconectado"}"></span>
             <span class="avatar" style="--c:${avatarColor(r.pid)}">${esc(initials(r.display))}</span>
-            <span class="nm">${esc(r.display)}<small>${r.total.toLocaleString("es")} pts · ${r.correct} correctas</small></span>
+            <span class="nm">${esc(r.display)}<small>${S.dyn ? `${r.total.toLocaleString("es")} pts · ${r.correct} correctas` : r.online ? "Conectado" : "Desconectado"}</small></span>
             ${inQ && S.answers[r.pid] ? `<span class="ans">${S.game.phase === "reveal" ? S.answers[r.pid].c : "✓"}</span>` : ""}
             <button data-rm="${esc(r.pid)}" title="Retirar">${ICONS.trash}</button></li>`
             )
@@ -733,10 +863,10 @@ export function runHost(app, store, { mode }) {
     // ---------------- Reloj ----------------
     function tick() {
       const g = S.game;
-      if (!g) return;
+      if (!g || !S.dyn) return;
       const now = store.now();
       if (g.phase === "intro") {
-        const left = (g.introAt || now) + CONFIG.introSeconds * 1000 - now;
+        const left = (g.introAt || now) + introMs() - now;
         const el = $("#introSecs");
         if (el) el.textContent = Math.max(0, Math.ceil(left / 1000));
         if (isAdmin && g.introAt && left <= 0) startQuestion();

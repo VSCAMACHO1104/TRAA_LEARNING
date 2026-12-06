@@ -106,6 +106,14 @@ export const SHAPES = {
   A: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l7.5 13h-15z" fill="currentColor"/></svg>`,
   B: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2l8 8-8 8-8-8z" fill="currentColor"/></svg>`,
   C: `<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" fill="currentColor"/></svg>`,
+  D: `<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3.5" y="3.5" width="13" height="13" rx="2" fill="currentColor"/></svg>`,
+};
+
+// Íconos de cada tipo de dinámica (centro de evaluaciones)
+export const KIND_ICONS = {
+  arbol: `<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M10 32 H22 M22 32 C30 32 30 14 40 14 M22 32 H40 M22 32 C30 32 30 50 40 50" stroke="currentColor" stroke-width="5" fill="none" stroke-linecap="round"/><circle cx="12" cy="32" r="6" fill="currentColor"/><rect x="40" y="8" width="16" height="12" rx="3" fill="currentColor"/><rect x="40" y="26" width="16" height="12" rx="3" fill="currentColor"/><rect x="40" y="44" width="16" height="12" rx="3" fill="currentColor"/></svg>`,
+  radar: `<svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="26" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="15" fill="none" stroke="currentColor" stroke-width="3" opacity=".6"/><path d="M32 32 L52 14 A26 26 0 0 1 58 32 Z" fill="currentColor" opacity=".55"/><circle cx="32" cy="32" r="3.5" fill="currentColor"/><circle cx="45" cy="22" r="4.5" fill="currentColor"/><circle cx="20" cy="42" r="3" fill="currentColor" opacity=".7"/></svg>`,
+  elevador: `<svg viewBox="0 0 64 64" aria-hidden="true"><rect x="20" y="2" width="24" height="10" rx="3" fill="currentColor"/><path d="M27 10 l5 -5 5 5z" fill="#fff"/><rect x="8" y="15" width="48" height="46" rx="5" fill="currentColor"/><rect x="14" y="21" width="17" height="40" rx="1" fill="#fff" opacity=".92"/><rect x="33" y="21" width="17" height="40" rx="1" fill="#fff" opacity=".92"/><path d="M22.5 34 v12 M41.5 34 v12" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>`,
 };
 
 export function badge(L, extra = "") {
@@ -113,18 +121,18 @@ export function badge(L, extra = "") {
 }
 
 // Separa "Término: descripción" (si aplica)
+// (solo si los dos puntos siguen a una letra; así "09:30 AM" no se separa)
 export function splitOption(text) {
-  const i = text.indexOf(":");
-  if (i > 0 && i < 70) return [text.slice(0, i).trim(), text.slice(i + 1).trim()];
-  return [null, text];
+  const m = /^(.{2,70}?\p{L}\)?):\s+(.+)$/su.exec(text);
+  return m ? [m[1].trim(), m[2].trim()] : [null, text];
 }
 
-export function brandHeader({ right = "", sub = "Academia de Ventas · Módulo 2" } = {}) {
+export function brandHeader({ right = "", sub = "" } = {}) {
   return `
   <header class="brandbar">
     <div class="brandbar-left">
       <img class="brand-logo" src="assets/logo-traa.png" alt="TRAA Repuestos — 40 años">
-      <div class="brand-text"><strong>Árbol de Decisión</strong><span>${esc(sub)}</span></div>
+      <div class="brand-text"><strong>TRAA Learning</strong>${sub ? `<span>${esc(sub)}</span>` : ""}</div>
     </div>
     <div class="brandbar-right">${right}</div>
   </header>`;

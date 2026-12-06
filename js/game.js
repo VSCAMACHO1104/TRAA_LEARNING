@@ -1,14 +1,14 @@
 // Reglas del juego compartidas por la consola y los concursantes.
+// Los resultados se guardan por dinámica: scores/{dinámica}/{concursante}.
 
 import { CONFIG } from "./config.js";
-import { QUESTIONS } from "./questions.js";
 
-export const TOTAL = QUESTIONS.length;
 export const qKey = (i) => "e" + (i + 1);
+const qIndexOf = (key) => +String(key).slice(1) - 1;
 export const GRACE_MS = 1500; // tolerancia de red al cierre del tiempo
 
 export function defaultGame() {
-  return { phase: "lobby", time: CONFIG.defaultQuestionTime };
+  return { phase: "hub", dyn: null, time: CONFIG.defaultQuestionTime };
 }
 
 // Puntos: solo si es correcta. Base + bono lineal según la rapidez.
@@ -21,16 +21,16 @@ export function scoreAnswer(answer, q, game) {
   return { c: answer.c, ok, ms, p: ok ? CONFIG.basePoints + bonus : 0, b: bonus };
 }
 
-// Recalcula totales y racha a partir del detalle por evaluación.
-export function summarize(qmap = {}, uptoIndex = TOTAL - 1) {
+// Recalcula totales y racha a partir del detalle por pregunta.
+export function summarize(qmap = {}, uptoIndex = null) {
   let total = 0,
     correct = 0,
     msSum = 0,
     answered = 0,
     streak = 0;
-  for (let i = 0; i < TOTAL; i++) {
-    const e = qmap[qKey(i)];
-    if (!e) continue;
+  const idx = Object.keys(qmap).map(qIndexOf);
+  for (const k of Object.keys(qmap)) {
+    const e = qmap[k];
     total += e.p || 0;
     if (e.c) answered++;
     if (e.ok) {
@@ -38,7 +38,8 @@ export function summarize(qmap = {}, uptoIndex = TOTAL - 1) {
       msSum += e.ms || 0;
     }
   }
-  for (let i = uptoIndex; i >= 0; i--) {
+  const from = uptoIndex ?? (idx.length ? Math.max(...idx) : -1);
+  for (let i = from; i >= 0; i--) {
     const e = qmap[qKey(i)];
     if (!e) continue;
     if (e.ok) streak++;
@@ -50,7 +51,7 @@ export function summarize(qmap = {}, uptoIndex = TOTAL - 1) {
 const cmp = (a, b) =>
   b.total - a.total || b.correct - a.correct || a.msSum - b.msSum || a.display.localeCompare(b.display, "es");
 
-// Ranking ordenado. Incluye posición anterior para animar el tablero.
+// Ranking ordenado de una dinámica. Incluye posición anterior para animar el tablero.
 export function ranking(players = {}, scores = {}, currentKey = null) {
   const list = Object.entries(players || {}).map(([pid, p]) => {
     const s = (scores || {})[pid] || {};

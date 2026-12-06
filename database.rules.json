@@ -1,7 +1,7 @@
 {
   "rules": {
-    "traa": {
-      ".write": "auth != null && auth.token.email == 'CORREO_ADMIN'",
+    "learning": {
+      ".write": "auth != null && auth.token.email == 'vcamacho@traarepuestos.com'",
       "game": {
         ".read": "auth != null"
       },
@@ -22,15 +22,17 @@
         }
       },
       "answers": {
-        ".read": "auth != null && auth.token.email == 'CORREO_ADMIN'",
-        "$q": {
-          "$pid": {
-            ".read": "auth != null && root.child('traa/players/' + $pid + '/uid').val() == auth.uid",
-            ".write": "auth != null && !data.exists() && newData.exists() && root.child('traa/players/' + $pid + '/uid').val() == auth.uid && root.child('traa/game/phase').val() == 'question' && root.child('traa/game/qKey').val() == $q && now <= root.child('traa/game/startedAt').val() + root.child('traa/game/durationMs').val() + 3000",
-            ".validate": "newData.hasChildren(['c', 't']) && newData.child('c').isString() && newData.child('c').val().matches(/^[ABC]$/) && newData.child('t').val() == now",
-            "c": { ".validate": true },
-            "t": { ".validate": true },
-            "$other": { ".validate": false }
+        ".read": "auth != null && auth.token.email == 'vcamacho@traarepuestos.com'",
+        "$dyn": {
+          "$q": {
+            "$pid": {
+              ".read": "auth != null && root.child('learning/players/' + $pid + '/uid').val() == auth.uid",
+              ".write": "auth != null && !data.exists() && newData.exists() && root.child('learning/players/' + $pid + '/uid').val() == auth.uid && root.child('learning/game/dyn').val() == $dyn && root.child('learning/game/phase').val() == 'question' && root.child('learning/game/qKey').val() == $q && now <= root.child('learning/game/startedAt').val() + root.child('learning/game/durationMs').val() + 3000",
+              ".validate": "newData.hasChildren(['c', 't']) && newData.child('c').isString() && newData.child('c').val().matches(/^[A-D]$/) && newData.child('t').val() == now",
+              "c": { ".validate": true },
+              "t": { ".validate": true },
+              "$other": { ".validate": false }
+            }
           }
         }
       }

@@ -73,6 +73,10 @@ const SOUNDS = {
     tone(1175, 0.12, 0.25, { type: "square", gain: 0.08 });
   },
   tick: () => tone(1200, 0, 0.05, { type: "square", gain: 0.05 }),
+  ding: () => {
+    tone(1319, 0, 0.9, { type: "sine", gain: 0.16 });
+    tone(1047, 0.18, 1.1, { type: "sine", gain: 0.13 });
+  },
   lock: () => {
     tone(440, 0, 0.07, { type: "triangle" });
     tone(660, 0.06, 0.1, { type: "triangle" });

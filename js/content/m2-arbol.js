@@ -167,5 +167,3 @@ export const QUESTIONS = [
       "Según McDonald y Woodburn, el manejo exitoso de Cuentas Clave (KAM) no depende de un vendedor solitario, sino de la sinergia interdepartamental (stock reservado, prioridad de picking y carril rápido).",
   },
 ];
-
-export const LETTERS = ["A", "B", "C"];

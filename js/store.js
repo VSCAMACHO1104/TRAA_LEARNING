@@ -6,7 +6,7 @@
 
 import { CONFIG } from "./config.js";
 
-const ROOT = "traa";
+const ROOT = "learning";
 const FB_VERSION = "10.12.2";
 const FB_BASE = `https://www.gstatic.com/firebasejs/${FB_VERSION}`;
 
@@ -66,7 +66,7 @@ function setAt(obj, path, value) {
 class LocalStore {
   constructor() {
     this.mode = "local";
-    this.key = "traa_demo_db_v1";
+    this.key = "traa_learning_demo_v1";
     this.listeners = new Set();
     window.addEventListener("storage", (e) => {
       if (e.key === this.key) this._emit();
