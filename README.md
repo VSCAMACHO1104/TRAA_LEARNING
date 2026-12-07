@@ -1,2 +1,2 @@
-# APP_DECISION_TREE
+# TRAA LEARNING
 Este es un repo creado para alojar los ficheros de una app sobre dinámicas interactivas de un programa de aprendizaje sobre ventas y desarrollo comercial.
