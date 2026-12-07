@@ -53,8 +53,8 @@ export function runPlayer(app, store) {
                 : ""
             }
             <form id="loginForm" autocomplete="off" novalidate>
-              <div class="field"><label for="fn">Nombre</label><input id="fn" name="fn" maxlength="30" placeholder="Ej. María" value="${esc(sess?.name || "")}" required></div>
-              <div class="field"><label for="ln">Primer apellido</label><input id="ln" name="ln" maxlength="30" placeholder="Ej. Rodríguez" value="${esc(sess?.last || "")}" required></div>
+              <div class="field"><label for="fn">Nombre</label><input id="fn" name="fn" maxlength="30" placeholder="Ej. Julio" value="${esc(sess?.name || "")}" required></div>
+              <div class="field"><label for="ln">Primer apellido</label><input id="ln" name="ln" maxlength="30" placeholder="Ej. Víquez" value="${esc(sess?.last || "")}" required></div>
               <div class="form-error" id="err" role="alert">${esc(msg || "")}</div>
               <button class="btn btn-primary btn-lg btn-block" type="submit">Entrar ${ICONS.play}</button>
             </form>
